@@ -30,6 +30,12 @@
     -webkit-background-clip: text; background-clip: text; color: transparent;
   }
   .sub { color: var(--muted); font-size: 13px; margin-top: 6px; }
+  .myip {
+    display: inline-block; margin-top: 10px; padding: 5px 14px; font-size: 13px;
+    color: var(--accent1); background: rgba(0, 212, 255, 0.08);
+    border: 1px solid rgba(0, 212, 255, 0.25); border-radius: 999px;
+  }
+  .myip.private { color: #ffb45e; background: rgba(255, 180, 94, 0.08); border-color: rgba(255, 180, 94, 0.3); }
 
   .card {
     background: var(--card);
@@ -119,6 +125,7 @@
   <header>
     <div class="logo">⚡ SpeedTest</div>
     <div class="sub">speedtest.lmve.net · lmve.net 网速测试服务</div>
+    <div id="myIP" class="myip" hidden></div>
   </header>
 
   <main>
@@ -131,7 +138,7 @@
           <div id="gaugeUnit">Mbps</div>
         </div>
       </div>
-      <div id="phaseLabel">点击下方按钮开始测速（约需 20~40 秒）</div>
+      <div id="phaseLabel">点击下方按钮开始测速（约需 15~30 秒）</div>
       <button id="startBtn">开始测速</button>
     </section>
 
@@ -171,7 +178,7 @@
 
   <footer>
     SpeedTest · Go + Gin + SQLite · 由 Caddy 反代提供 HTTPS<br>
-    每次测速结果自动入库参与排行
+    每次测速结果自动入库参与排行 · 公网 IP 经外部服务探测（服务器位于 NAT 后）
   </footer>
 </div>
 
@@ -284,7 +291,14 @@ async function pingTest(n) {
 /* ================= 下载测试 ================= */
 async function downloadOnce(sizeBytes) {
   const t0 = performance.now();
-  const resp = await fetch('/api/download?size=' + sizeBytes + '&t=' + Date.now(), { cache: 'no-store' });
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 60000);
+  let resp;
+  try {
+    resp = await fetch('/api/download?size=' + sizeBytes + '&t=' + Date.now(), { cache: 'no-store', signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
   if (!resp.ok || !resp.body) throw new Error('下载测试请求失败');
   const reader = resp.body.getReader();
   let received = 0, lastT = t0, lastBytes = 0;
@@ -298,18 +312,8 @@ async function downloadOnce(sizeBytes) {
       lastT = now; lastBytes = received;
     }
   }
-  const dt = (performance.now() - t0) / 1000;
-  return (received * 8) / dt / 1e6; // Mbps
-}
-
-async function downloadTest() {
-  const sizes = [1048576, 2621440, 5242880, 10485760, 26214400]; // 1, 2.5, 5, 10, 25 MB
-  const results = [];
-  for (const size of sizes) {
-    setPhase('下载测速中 ' + (size / 1048576).toFixed(size < 1048576 * 2 ? 0 : 1) + ' MB …');
-    results.push(await downloadOnce(size));
-  }
-  return Math.max(...results);
+  const ms = performance.now() - t0;
+  return { mbps: (received * 8) / (ms / 1000) / 1e6, ms };
 }
 
 /* ================= 上传测试 ================= */
@@ -343,39 +347,115 @@ function uploadOnce(sizeBytes) {
       }
     };
     xhr.onload = () => {
-      const dt = (performance.now() - t0) / 1000;
-      resolve((sizeBytes * 8) / dt / 1e6);
+      const ms = performance.now() - t0;
+      resolve({ mbps: (sizeBytes * 8) / (ms / 1000) / 1e6, ms });
     };
     xhr.onerror = () => reject(new Error('上传测试请求失败'));
     xhr.ontimeout = () => reject(new Error('上传测试超时'));
-    xhr.timeout = 30000;
+    xhr.timeout = 60000;
     xhr.open('POST', '/api/upload?t=' + Date.now());
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
     xhr.send(data);
   });
 }
 
-async function uploadTest() {
-  const sizes = [1048576, 2621440, 5242880, 10485760]; // 1, 2.5, 5, 10 MB
+/* ================= 自适应测速阶段 =================
+ * 目标：每轮负载运行 ~2 秒（保证测量准确），负载逐轮翻倍；
+ * 阶段最短 5 秒，最多 6 轮。慢速连接 1-2 轮即达到单轮 2 秒，
+ * 快速连接自动加大负载拉长测试时间。
+ */
+const MB = 1048576;
+const PHASE_MIN_MS = 5000;
+const ROUND_TARGET_MS = 2000;
+const MAX_ROUNDS = 6;
+
+async function runPhase(runOnce, minBytes, maxBytes, label) {
   const results = [];
-  for (const size of sizes) {
-    setPhase('上传测速中 ' + (size / 1048576).toFixed(size < 1048576 * 2 ? 0 : 1) + ' MB …');
-    results.push(await uploadOnce(size));
+  const phaseStart = performance.now();
+  let size = minBytes;
+  for (let rounds = 0; rounds < MAX_ROUNDS; rounds++) {
+    setPhase(label + ' ' + (size / MB).toFixed(0) + ' MB …');
+    const r = await runOnce(size);
+    results.push(r.mbps);
+    const elapsed = performance.now() - phaseStart;
+    const dataEnough = r.ms >= ROUND_TARGET_MS || size >= maxBytes;
+    const timeEnough = elapsed >= PHASE_MIN_MS && rounds >= 1;
+    if (dataEnough || timeEnough) break;
+    size = Math.min(size * 2, maxBytes);
   }
   return Math.max(...results);
 }
 
+async function downloadTest() {
+  return runPhase(downloadOnce, 1 * MB, 400 * MB, '下载测速中');
+}
+
+async function uploadTest() {
+  return runPhase(uploadOnce, 1 * MB, 256 * MB, '上传测速中');
+}
+
+/* ================= 公网 IP 探测 =================
+ * 服务器在 NAT 后面（公网访问经路由器转发，服务器只能看到内网 IP），
+ * 因此通过外部服务探测用户真实的公网出口 IP，用于展示与排行榜。
+ */
+async function detectPublicIP() {
+  const sources = [
+    { url: 'https://ipinfo.io/ip', type: 'text' },
+    { url: 'https://api.ipify.org?format=json', type: 'json' },
+  ];
+  for (const s of sources) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 4000);
+      const resp = await fetch(s.url, { signal: ctrl.signal });
+      clearTimeout(timer);
+      if (!resp.ok) continue;
+      let ip;
+      if (s.type === 'json') ip = (await resp.json()).ip;
+      else ip = (await resp.text()).trim();
+      if (typeof ip === 'string' && ip && /^[\d.a-fA-F:]+$/.test(ip)) return ip;
+    } catch (e) { /* 尝试下一个源 */ }
+  }
+  return '';
+}
+
+function isPrivateIP(ip) {
+  if (!ip) return false;
+  if (ip.startsWith('127.') || ip.startsWith('10.') || ip.startsWith('192.168.')) return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(ip)) return true;
+  if (ip.startsWith('169.254.')) return true;
+  const lower = ip.toLowerCase();
+  if (lower === '::1' || lower.startsWith('fe80') || lower.startsWith('fc') || lower.startsWith('fd')) return true;
+  return false;
+}
+
+function showMyIP(ip, fromServer) {
+  const el = document.getElementById('myIP');
+  if (!ip) { el.hidden = true; return; }
+  el.hidden = false;
+  if (isPrivateIP(ip)) {
+    el.textContent = '你的 IP: ' + ip + '（内网 / NAT 环境）';
+    el.className = 'myip private';
+  } else {
+    el.textContent = '你的公网 IP: ' + ip;
+    el.className = 'myip';
+  }
+  if (fromServer) el.title = '由服务器识别（经 NAT 转发）';
+}
+
 /* ================= 结果提交 ================= */
-async function submitResult(r) {
+async function submitResult(r, clientIP) {
+  const payload = {
+    latency_ms: +r.latency.toFixed(2),
+    jitter_ms: +r.jitter.toFixed(2),
+    download_mbps: +r.download.toFixed(2),
+    upload_mbps: +r.upload.toFixed(2),
+  };
+  if (clientIP) payload.client_ip = clientIP;
   const resp = await fetch('/api/result', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      latency_ms: +r.latency.toFixed(2),
-      jitter_ms: +r.jitter.toFixed(2),
-      download_mbps: +r.download.toFixed(2),
-      upload_mbps: +r.upload.toFixed(2),
-    }),
+    body: JSON.stringify(payload),
   });
   if (!resp.ok) throw new Error('结果提交失败');
   return resp.json();
@@ -403,6 +483,12 @@ function renderRanking(rows) {
   }
   rankBody.innerHTML = rows.map((r, i) => {
     const cls = i === 0 ? 'top1' : i === 1 ? 'top2' : i === 2 ? 'top3' : '';
+    let ipHtml;
+    if (r.is_private_ip) {
+      ipHtml = '<span class="ip" title="' + r.client_ip + '（经 NAT 转发，无法获取公网 IP）">内网 / NAT</span>';
+    } else {
+      ipHtml = '<span class="ip">' + r.client_ip + '</span>';
+    }
     let speed;
     if (rankType === 'latency') {
       speed = '<span class="speed-val" style="color:var(--green)">' + r.latency_ms.toFixed(1) + '</span> ms';
@@ -413,7 +499,7 @@ function renderRanking(rows) {
     }
     return '<tr>' +
       '<td><span class="rank-no ' + cls + '">' + (i + 1) + '</span></td>' +
-      '<td class="ip">' + r.client_ip + '</td>' +
+      '<td>' + ipHtml + '</td>' +
       '<td>' + speed + '</td>' +
       '<td class="time">' + r.created_at + '</td>' +
       '</tr>';
@@ -443,6 +529,11 @@ async function runTest() {
   ['statLatency', 'statJitter', 'statDownload', 'statUpload'].forEach(id => document.getElementById(id).textContent = '--');
   drawGauge(0);
 
+  // 并行探测公网出口 IP（不阻塞测速流程）
+  let publicIP = '';
+  let serverIP = '';
+  detectPublicIP().then(ip => { if (ip && !isPrivateIP(ip)) publicIP = ip; });
+
   try {
     // 1. 延迟
     setPhase('延迟测试中（10 次 ping）…');
@@ -452,23 +543,30 @@ async function runTest() {
     markDone(document.getElementById('cardLatency'));
     markDone(document.getElementById('cardJitter'));
 
-    // 2. 下载
+    // 2. 下载（自适应时长，阶段最短 5 秒）
     setPhase('下载测速准备中…');
     const download = await downloadTest();
     statDownload.textContent = download.toFixed(2);
     updateGaugeSpeed(download);
     markDone(document.getElementById('cardDownload'));
 
-    // 3. 上传
+    // 3. 上传（自适应时长，阶段最短 5 秒）
     setPhase('上传测速准备中…');
     const upload = await uploadTest();
     statUpload.textContent = upload.toFixed(2);
     updateGaugeSpeed(upload);
     markDone(document.getElementById('cardUpload'));
 
-    // 4. 提交
+    // 4. 展示 IP：优先公网探测结果，失败则用服务器识别结果（可能为内网）
+    try {
+      const pr = await fetch('/api/ping?t=' + Date.now(), { cache: 'no-store' });
+      serverIP = (await pr.json()).client_ip || '';
+    } catch (e) { /* ignore */ }
+    showMyIP(publicIP || serverIP, !publicIP);
+
+    // 5. 提交
     setPhase('正在提交结果…');
-    await submitResult({ latency, jitter, download, upload });
+    await submitResult({ latency, jitter, download, upload }, publicIP);
     await loadRankings();
     setPhase('✅ 测试完成，结果已记录');
   } catch (e) {
