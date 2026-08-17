@@ -1,0 +1,36 @@
+# 编译产物
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+/speedtest
+
+# 测试产物
+*.test
+*.out
+*.prof
+
+# Go 工具缓存
+vendor/
+
+# 日志文件
+*.log
+
+# IDE / 编辑器
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# 项目运行时数据（本地调试路径）
+win/
+testdata/
+test*.toml
+
+# 数据库文件
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
