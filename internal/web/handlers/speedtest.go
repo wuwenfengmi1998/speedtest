@@ -293,6 +293,8 @@ func (h *Handler) Rankings(c *gin.Context) {
 		col = "upload_mbps"
 	case "latency":
 		col = "latency_ms"
+	case "created":
+		col = "created_at"
 	default:
 		sortField, col = "download", "download_mbps"
 	}
