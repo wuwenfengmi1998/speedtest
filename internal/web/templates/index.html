@@ -106,6 +106,11 @@
   .rank-no.top3 { background: linear-gradient(135deg, #f0b08c, #c87a4a); color: #3d1d08; }
   .speed-val { font-weight: 700; }
   .ip { color: var(--muted); font-size: 13px; }
+  .ip-src { color: #ffb45e; font-size: 12px; margin-left: 6px; }
+  .ip-tag {
+    display: inline-block; margin-left: 6px; padding: 1px 7px; font-size: 11px;
+    color: #ffb45e; border: 1px solid rgba(255, 180, 94, 0.4); border-radius: 999px; vertical-align: 1px;
+  }
   .time { color: var(--muted); font-size: 12px; }
   .empty { text-align: center; color: var(--muted); padding: 26px 0; font-size: 14px; }
 
@@ -170,7 +175,7 @@
         <button class="tab" data-type="latency">延迟排行</button>
       </div>
       <table id="rankTable">
-        <thead><tr><th style="width:64px">#</th><th>IP</th><th id="thSpeed">下载速度</th><th style="width:130px">时间</th></tr></thead>
+        <thead><tr><th style="width:64px">#</th><th>IP / 来源</th><th id="thSpeed">下载速度</th><th style="width:130px">时间</th></tr></thead>
         <tbody id="rankBody"><tr><td colspan="4" class="empty">加载中…</td></tr></tbody>
       </table>
     </section>
@@ -429,22 +434,23 @@ function isPrivateIP(ip) {
   return false;
 }
 
-function showMyIP(ip, fromServer) {
+function showMyIP(publicIP, serverIP) {
   const el = document.getElementById('myIP');
-  if (!ip) { el.hidden = true; return; }
+  if (!publicIP && !serverIP) { el.hidden = true; return; }
   el.hidden = false;
-  if (isPrivateIP(ip)) {
-    el.textContent = '你的 IP: ' + ip + '（内网 / NAT 环境）';
-    el.className = 'myip private';
-  } else {
-    el.textContent = '你的公网 IP: ' + ip;
+  const pub = publicIP && !isPrivateIP(publicIP) ? publicIP : '';
+  const srv = serverIP && serverIP !== publicIP ? serverIP : '';
+  if (pub) {
+    el.textContent = srv ? '你的公网 IP: ' + pub + ' · 内网来源: ' + srv : '你的公网 IP: ' + pub;
     el.className = 'myip';
+  } else {
+    el.textContent = srv ? '你的 IP: ' + srv + '（内网 / NAT 环境）' : '你的 IP: ' + (publicIP || serverIP);
+    el.className = 'myip private';
   }
-  if (fromServer) el.title = '由服务器识别（经 NAT 转发）';
 }
 
 /* ================= 结果提交 ================= */
-async function submitResult(r, clientIP) {
+async function submitResult(r, clientIP, serverIP) {
   const payload = {
     latency_ms: +r.latency.toFixed(2),
     jitter_ms: +r.jitter.toFixed(2),
@@ -452,6 +458,7 @@ async function submitResult(r, clientIP) {
     upload_mbps: +r.upload.toFixed(2),
   };
   if (clientIP) payload.client_ip = clientIP;
+  if (serverIP) payload.server_ip = serverIP;
   const resp = await fetch('/api/result', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -485,9 +492,17 @@ function renderRanking(rows) {
     const cls = i === 0 ? 'top1' : i === 1 ? 'top2' : i === 2 ? 'top3' : '';
     let ipHtml;
     if (r.is_private_ip) {
-      ipHtml = '<span class="ip" title="' + r.client_ip + '（经 NAT 转发，无法获取公网 IP）">内网 / NAT</span>';
+      // 公网探测失败，只有服务器识别到的内网 IP（完整显示，便于调试）
+      ipHtml = '<span class="ip">' + r.client_ip + '</span><span class="ip-tag">内网</span>';
+      if (r.server_ip && r.server_ip !== r.client_ip) {
+        ipHtml += '<span class="ip-src" title="服务器识别到的来源 IP">← ' + r.server_ip + '</span>';
+      }
     } else {
       ipHtml = '<span class="ip">' + r.client_ip + '</span>';
+      // 公网 IP + 内网来源（NAT 环境下区分同一出口下的不同设备）
+      if (r.server_ip && r.server_ip !== r.client_ip) {
+        ipHtml += '<span class="ip-src" title="服务器识别到的来源 IP">← ' + r.server_ip + '</span>';
+      }
     }
     let speed;
     if (rankType === 'latency') {
@@ -562,11 +577,11 @@ async function runTest() {
       const pr = await fetch('/api/ping?t=' + Date.now(), { cache: 'no-store' });
       serverIP = (await pr.json()).client_ip || '';
     } catch (e) { /* ignore */ }
-    showMyIP(publicIP || serverIP, !publicIP);
+    showMyIP(publicIP, serverIP);
 
     // 5. 提交
     setPhase('正在提交结果…');
-    await submitResult({ latency, jitter, download, upload }, publicIP);
+    await submitResult({ latency, jitter, download, upload }, publicIP, serverIP);
     await loadRankings();
     setPhase('✅ 测试完成，结果已记录');
   } catch (e) {
