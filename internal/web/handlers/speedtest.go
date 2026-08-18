@@ -306,8 +306,9 @@ func toRankItems(rows []db.SpeedTestResult) []RankItem {
 	return items
 }
 
-// Rankings 排行榜：单表多指标，按 sort/order 动态排序；
-// include_id 指定"我的记录"——不在榜内时附加到末尾（带真实名次与 is_mine 标记），供前端高亮
+// Rankings 排行榜：单表多指标，按 sort/order 动态排序，分页（每页 rankLimit 条）；
+// include_id 指定"我的记录"：返回其当前排序下的真实名次 my_rank（前端据此跳转所在页），
+// 若记录恰在当前页榜内则标记 is_mine 高亮
 func (h *Handler) Rankings(c *gin.Context) {
 	sortField := c.DefaultQuery("sort", "download")
 	order := c.DefaultQuery("order", "desc")
@@ -326,50 +327,61 @@ func (h *Handler) Rankings(c *gin.Context) {
 	}
 	asc := order == "asc"
 
-	rows, _ := h.stores.Results.TopBy(col, asc, rankLimit)
+	// 分页
+	page := 1
+	if p, err := strconv.Atoi(c.DefaultQuery("page", "1")); err == nil && p > 0 {
+		page = p
+	}
+	offset := (page - 1) * rankLimit
+
+	rows, _ := h.stores.Results.TopBy(col, asc, rankLimit, offset)
 	items := toRankItems(rows)
 	for i := range items {
-		items[i].Rank = i + 1
+		items[i].Rank = offset + i + 1
 	}
 
-	// 附加"我的记录"并标记 is_mine（无论是否在榜内，前端均高亮）
+	// "我的记录"：标记 + 计算真实名次
+	myRank := 0
 	if idStr := strings.TrimSpace(c.Query("include_id")); idStr != "" {
 		if id, err := strconv.ParseUint(idStr, 10, 64); err == nil && id > 0 {
-			inList := false
 			for i := range items {
 				if uint64(items[i].ID) == id {
-					items[i].IsMine = true // 榜内：直接标记
-					inList = true
+					items[i].IsMine = true
+					break
 				}
 			}
-			if !inList {
-				if rec, err := h.stores.Results.GetByID(uint(id)); err == nil {
-					item := toRankItems([]db.SpeedTestResult{*rec})[0]
-					var val float64
-					switch col {
-					case "upload_mbps":
-						val = rec.UploadMbps
-					case "latency_ms":
-						val = rec.LatencyMs
-					default:
-						val = rec.DownloadMbps
-					}
-					if better, err := h.stores.Results.CountBetter(col, asc, val); err == nil {
-						item.Rank = int(better) + 1 // 真实名次
-					}
-					item.IsMine = true
-					items = append(items, item)
+			if rec, err := h.stores.Results.GetByID(uint(id)); err == nil {
+				var val float64
+				switch col {
+				case "upload_mbps":
+					val = rec.UploadMbps
+				case "latency_ms":
+					val = rec.LatencyMs
+				case "created_at":
+					val = float64(rec.CreatedAt.Unix())
+				default:
+					val = rec.DownloadMbps
+				}
+				if better, err := h.stores.Results.CountBetter(col, asc, val); err == nil {
+					myRank = int(better) + 1
 				}
 			}
 		}
 	}
 
 	total, _ := h.stores.Results.Count()
+	totalPages := (int(total) + rankLimit - 1) / rankLimit
+	if totalPages < 1 {
+		totalPages = 1
+	}
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, gin.H{
-		"total": total,
-		"sort":  sortField,
-		"order": order,
-		"items": items,
+		"total":       total,
+		"total_pages": totalPages,
+		"page":        page,
+		"sort":        sortField,
+		"order":       order,
+		"items":       items,
+		"my_rank":     myRank, // 0 = 未指定 include_id 或记录不存在
 	})
 }

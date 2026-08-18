@@ -114,6 +114,18 @@
   .time { color: var(--muted); font-size: 12px; }
   .empty { text-align: center; color: var(--muted); padding: 26px 0; font-size: 14px; }
   .rank-hint { text-align: center; color: var(--muted); font-size: 12px; padding: 12px 0 8px; }
+  .pager { display: flex; justify-content: center; align-items: center; gap: 6px; padding: 14px 0 0; }
+  .page-btn {
+    min-width: 30px; height: 30px; padding: 0 8px; font-size: 13px; color: var(--muted);
+    background: transparent; border: 1px solid var(--border); border-radius: 8px;
+    cursor: pointer; transition: all .15s; font-variant-numeric: tabular-nums;
+  }
+  .page-btn:hover:not(:disabled) { color: var(--text); border-color: var(--muted); }
+  .page-btn.active {
+    color: #06121f; font-weight: 700; border-color: transparent;
+    background: linear-gradient(90deg, var(--accent1), var(--accent2));
+  }
+  .page-btn:disabled { opacity: .35; cursor: not-allowed; }
 
   footer { text-align: center; color: var(--muted); font-size: 12px; margin-top: 26px; line-height: 1.8; }
   footer a { color: var(--accent1); text-decoration: none; }
@@ -183,7 +195,12 @@
         </thead>
         <tbody id="rankBody"><tr><td colspan="6" class="empty">加载中…</td></tr></tbody>
       </table>
-      <div class="rank-hint">点击列头排序 · 你的成绩自动高亮</div>
+      <div class="pager" id="pager">
+        <button class="page-btn" id="prevPage">‹</button>
+        <span id="pageBtns"></span>
+        <button class="page-btn" id="nextPage">›</button>
+      </div>
+      <div class="rank-hint">点击列头排序 · 测速后自动定位你的成绩</div>
     </section>
   </main>
 
@@ -462,20 +479,68 @@ const totalCount = document.getElementById('totalCount');
 // 排序状态：默认按下载降序；点击列头切换字段，再点切换方向
 let sortField = 'download';
 let sortOrder = 'desc';
+// 分页状态：每页 10 条
+let currentPage = 1;
+let totalPages = 1;
+const PAGE_SIZE = 10;
 // 我的成绩 ID（localStorage 持久化，刷新后仍可高亮）
 let myId = parseInt(localStorage.getItem('speedtest_my_id') || '0', 10) || 0;
 
-async function loadRankings() {
+async function loadRankings(includeMine) {
   try {
-    const url = '/api/rankings?sort=' + sortField + '&order=' + sortOrder + (myId ? '&include_id=' + myId : '');
+    const url = '/api/rankings?sort=' + sortField + '&order=' + sortOrder + '&page=' + currentPage +
+      (includeMine && myId ? '&include_id=' + myId : '');
     const resp = await fetch(url, { cache: 'no-store' });
     const data = await resp.json();
     totalCount.textContent = '共 ' + data.total + ' 次测试';
+    totalPages = Math.max(1, data.total_pages || 1);
+
+    // 测速完成后：若我的成绩不在当前页，自动跳转到所在页
+    if (includeMine && data.my_rank > 0) {
+      const myPage = Math.ceil(data.my_rank / PAGE_SIZE);
+      if (myPage !== currentPage) {
+        currentPage = myPage;
+        return loadRankings(true); // 跳页后重新加载（此时 myPage == currentPage，不会死循环）
+      }
+    }
+
     renderRanking(data.items || []);
+    renderPager();
   } catch (e) {
     totalCount.textContent = '排行榜加载失败';
   }
 }
+
+function renderPager() {
+  const pager = document.getElementById('pager');
+  pager.style.display = totalPages <= 1 ? 'none' : '';
+  document.getElementById('prevPage').disabled = currentPage <= 1;
+  document.getElementById('nextPage').disabled = currentPage >= totalPages;
+
+  // 最多显示 7 个页码，当前页居中
+  let start = Math.max(1, currentPage - 3);
+  let end = Math.min(totalPages, start + 6);
+  start = Math.max(1, end - 6);
+  let html = '';
+  for (let i = start; i <= end; i++) {
+    html += '<button class="page-btn' + (i === currentPage ? ' active' : '') + '" data-page="' + i + '">' + i + '</button>';
+  }
+  const btns = document.getElementById('pageBtns');
+  btns.innerHTML = html;
+  btns.querySelectorAll('.page-btn').forEach(b => {
+    b.addEventListener('click', () => {
+      currentPage = parseInt(b.dataset.page, 10);
+      loadRankings(false);
+    });
+  });
+}
+
+document.getElementById('prevPage').addEventListener('click', () => {
+  if (currentPage > 1) { currentPage--; loadRankings(false); }
+});
+document.getElementById('nextPage').addEventListener('click', () => {
+  if (currentPage < totalPages) { currentPage++; loadRankings(false); }
+});
 
 function renderRanking(rows) {
   if (!rows.length) {
@@ -515,8 +580,9 @@ document.querySelectorAll('th.sortable').forEach(th => {
       sortField = field;
       sortOrder = field === 'latency' ? 'asc' : 'desc'; // 延迟默认升序（低在前），其余默认降序（最新/最快在前）
     }
+    currentPage = 1; // 切换排序回到第一页
     updateSortHeaders();
-    loadRankings();
+    loadRankings(false);
   });
 });
 
@@ -557,15 +623,15 @@ async function runTest() {
     updateGaugeSpeed(upload);
     markDone(document.getElementById('cardUpload'));
 
-    // 4. 提交（记录我的成绩 ID，用于排行榜高亮）
+    // 4. 提交（记录我的成绩 ID，排行榜自动定位到所在页并高亮）
     setPhase('正在提交结果…');
     const res = await submitResult({ latency, jitter, download, upload });
     if (res && res.id) {
       myId = res.id;
       localStorage.setItem('speedtest_my_id', String(myId));
     }
-    await loadRankings();
-    setPhase('✅ 测试完成，结果已记录（排行榜中已高亮你的成绩）');
+    await loadRankings(true);
+    setPhase('✅ 测试完成，排行榜已定位到你的成绩（第 ' + currentPage + ' 页）');
   } catch (e) {
     console.error(e);
     setPhase('⚠ 测试中断：' + e.message);
@@ -581,7 +647,7 @@ startBtn.addEventListener('click', runTest);
 /* ================= 初始化 ================= */
 drawGauge(0);
 updateSortHeaders();
-loadRankings();
+loadRankings(false);
 
 // 打开页面立即显示 IP 与地区（无需等待测速）
 fetch('/api/ping?t=' + Date.now(), { cache: 'no-store' })
