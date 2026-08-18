@@ -109,12 +109,8 @@
   .val-up { font-weight: 700; color: var(--accent2); }
   .val-la { font-weight: 700; color: var(--green); }
   .unit-sm { color: var(--muted); font-size: 11px; font-weight: 400; }
-  .ip { color: var(--muted); font-size: 13px; }
-  .ip-src { color: #ffb45e; font-size: 12px; margin-left: 6px; }
-  .ip-tag {
-    display: inline-block; margin-left: 6px; padding: 1px 7px; font-size: 11px;
-    color: #ffb45e; border: 1px solid rgba(255, 180, 94, 0.4); border-radius: 999px; vertical-align: 1px;
-  }
+  .loc { font-size: 13px; }
+  .ua { color: var(--muted); font-size: 12px; margin-top: 2px; }
   .time { color: var(--muted); font-size: 12px; }
   .empty { text-align: center; color: var(--muted); padding: 26px 0; font-size: 14px; }
   .rank-hint { text-align: center; color: var(--muted); font-size: 12px; padding: 12px 0 8px; }
@@ -178,7 +174,7 @@
         <thead>
           <tr>
             <th style="width:56px">#</th>
-            <th>IP</th>
+            <th>用户</th>
             <th class="sortable" data-field="latency">延迟 <span class="arrow"></span></th>
             <th class="sortable active" data-field="download">下载 <span class="arrow">↓</span></th>
             <th class="sortable" data-field="upload">上传 <span class="arrow"></span></th>
@@ -430,7 +426,7 @@ function isPrivateIP(ip) {
   return false;
 }
 
-function showMyIP(ip) {
+function showMyIP(ip, location) {
   const el = document.getElementById('myIP');
   if (!ip) { el.hidden = true; return; }
   el.hidden = false;
@@ -438,7 +434,7 @@ function showMyIP(ip) {
     el.textContent = '你的 IP: ' + ip + '（内网 / NAT 环境）';
     el.className = 'myip private';
   } else {
-    el.textContent = '你的公网 IP: ' + ip;
+    el.textContent = '你的公网 IP: ' + ip + (location ? ' · ' + location : '');
     el.className = 'myip';
   }
 }
@@ -488,23 +484,12 @@ function renderRanking(rows) {
   }
   rankBody.innerHTML = rows.map(r => {
     const cls = r.rank === 1 ? 'top1' : r.rank === 2 ? 'top2' : r.rank === 3 ? 'top3' : '';
-    let ipHtml;
-    if (r.is_private_ip) {
-      // 纯内网记录：显示内网 IP 完整值，便于调试
-      ipHtml = '<span class="ip">' + r.client_ip + '</span><span class="ip-tag">内网</span>';
-      if (r.server_ip && r.server_ip !== r.client_ip) {
-        ipHtml += '<span class="ip-src" title="服务器识别到的来源 IP">← ' + r.server_ip + '</span>';
-      }
-    } else {
-      ipHtml = '<span class="ip">' + r.client_ip + '</span>';
-      // 仅在来源为内网时标注（NAT 场景区分同一出口下的不同设备）
-      if (r.server_ip && isPrivateIP(r.server_ip)) {
-        ipHtml += '<span class="ip-src" title="服务器识别到的来源 IP">← ' + r.server_ip + '</span>';
-      }
-    }
+    // 用户信息：地区 + 浏览器（不展示任何 IP，IP 仅后台保存）
+    const user = '<div class="loc">' + (r.location || '未知地区') + '</div>' +
+      '<div class="ua">' + (r.browser || '未知设备') + '</div>';
     return '<tr' + (r.is_mine ? ' class="mine"' : '') + '>' +
       '<td><span class="rank-no ' + cls + '">' + r.rank + '</span></td>' +
-      '<td>' + ipHtml + (r.is_mine ? '<span class="mine-tag">我的成绩</span>' : '') + '</td>' +
+      '<td>' + user + (r.is_mine ? '<span class="mine-tag">我的成绩</span>' : '') + '</td>' +
       '<td class="val-la">' + r.latency_ms.toFixed(1) + ' <span class="unit-sm">ms</span></td>' +
       '<td class="val-dl">' + r.download_mbps.toFixed(2) + ' <span class="unit-sm">Mbps</span></td>' +
       '<td class="val-up">' + r.upload_mbps.toFixed(2) + ' <span class="unit-sm">Mbps</span></td>' +
@@ -572,10 +557,11 @@ async function runTest() {
     updateGaugeSpeed(upload);
     markDone(document.getElementById('cardUpload'));
 
-    // 4. 展示 IP（服务器识别，单向伪装后为真实公网 IP）
+    // 4. 展示 IP 与地区（页面上方徽标；排行榜不展示 IP）
     try {
       const pr = await fetch('/api/ping?t=' + Date.now(), { cache: 'no-store' });
-      showMyIP((await pr.json()).client_ip || '');
+      const pi = await pr.json();
+      showMyIP(pi.client_ip || '', pi.location || '');
     } catch (e) { /* ignore */ }
 
     // 5. 提交（记录我的成绩 ID，用于排行榜高亮）

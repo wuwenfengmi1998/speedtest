@@ -128,6 +128,10 @@ deploy_files() {
     # 复制模板文件（目录结构: internal/web/templates/*.html）
     cp -f "${BUILD_DIR}/internal/web/templates/"*.html "${INSTALL_DIR}/internal/web/templates/"
 
+    # 复制 ip2region 地区库（离线 GeoIP 数据）
+    mkdir -p "${INSTALL_DIR}/data"
+    cp -f "${BUILD_DIR}/data/ip2region_v4.xdb" "${INSTALL_DIR}/data/ip2region_v4.xdb"
+
     # 配置文件由程序首次启动时自动生成 + 缺失项自动补全，脚本不干预
     if [[ -f "${CONFIG_DIR}/speedtest.toml" ]]; then
         info "保留现有配置文件: ${CONFIG_DIR}/speedtest.toml"
